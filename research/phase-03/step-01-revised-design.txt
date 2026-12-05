@@ -1,0 +1,974 @@
+Noethren 第三阶段 Step 1：理论研究与底层技术设计返工报告
+研究边界、证据等级与总体结论
+本报告只完成第三阶段 Step 1：理论研究、算法选择、底层组织与可实施技术设计。不安装 Rust，不编写正式工程源码，不进行 C++ 验证镜像，不编译、不运行、不打包、不提交 GitHub，也不进入 Step 2 或第四阶段。此前第三阶段报告中关于 Rust 主项目、C++20 镜像、ZIP、日志和实验结果的叙述，本报告仅视为项目历史记录；由于协调窗口未取得并独立复核原始交付物，因此这些结果不能作为本次设计已通过工程验证的证据。
+
+为避免把不同性质的结论混在一起，本报告采用四个证据标签：
+
+标签	含义
+[研究证据]	有外部论文、正式算法或官方实现支持的机制性质
+[历史记录]	Noethren 前阶段报告中声称过，但本窗口未复现实验
+[设计决定]	本次为 Noethren 初版主动选择的工程/算法方案
+[待验证假设]	理论上合理，但必须由 Step 2 实现和实验否证或支持
+
+本轮最重要的结论是：Noethren 初版不应继续以“关系图 + Traverse/Relax + 距离启发式 + 二步宏”为底层核心，而应改成“带来源与假设环境的结构化命题存储 + 可组合项/关系表示 + 小型认知计算内核 + 可产生参数化候选的元控制 + 从轨迹中抽象可执行程序”的架构。 其中，“知识”“问题表示”“假设”“策略”和“计算动作”必须共享可追踪的数据结构，但不意味着它们全部强制使用同一种物理表示。
+
+这次设计不尝试发明一种“一统认知”的万能数据结构。现有研究已经表明，类比需要关系结构与角色绑定；程序抽象需要可组合的语法结构；不一致信息需要显式追踪假设与支持关系；资源理性控制又要求能够估计计算本身的成本和价值。Gentner 的结构映射理论明确把关系及高阶关系视为类比映射的核心，而 SME 则把这种思想实现为候选对应和系统性匹配算法；ATMS 则显示了把结论与假设集合、支持环境绑定的价值；程序合成中的 DreamCoder 和 Stitch 表明，解题语言本身可以通过抽象增长。
+
+因此，本报告给出的不是最终认知架构，而是一个有明确替换点的初代参考设计。Step 2 可以照此实现，但必须保留控制器、策略学习器、检索索引和表示转换器的可替换接口；不应把本报告中的默认常数、代价单位或启发式分数升级成“认知定律”。
+
+底层组织方式与知识表示
+核心选择：命题化关系结构，而不是“只有边的图”
+初版建议采用 Typed Relational Term Store（类型化关系项存储） 作为长期知识与当前问题的权威结构表示。它不是传统的“节点—边”图，而是允许任意元数关系、嵌套项、变量、上下文、时间、显式否定、来源和支持关系的命题层。
+
+一个最小命题写成：
+
+[ P(a_1,a_2,\ldots,a_n) ]
+
+其中 (P) 是有类型的谓词，参数 (a_i) 可以是实体、常量、变量或结构项。例如：
+
+text
+复制
+requires(task_17, capability_welding)
+located(machine_3, workshop_b)
+before(step_a, step_b)
+temperature(sample_9, 4°C, t_17)
+supports(evidence_91, claim_27)
+这种表示比单纯边图多出的关键能力是：between(x,a,b)、uses(machine,tool,material)、observed(source,event,time) 这类三元或更高元关系不需要被人为拆成辅助节点；变量绑定和规则也可以直接作用于项。结构映射理论与 SME 都依赖关系—参数结构，而不仅是无类型连边；SME 原论文还强调多数主要步骤可以在多项式时间内完成，并通常给出约 (O(N^2)) 的界限，这支持初版把“结构化命题”作为类比和推理的共同底座。
+
+初版不采用 RDF/OWL 全套语义栈，也不采用概率程序作为主存储，更不把 VSA/HDC 或 embedding 作为真值来源。理由不是这些方法无价值，而是 Step 2 需要一个本地 CPU 可实现、可审计、支持变量和策略执行、能明确区分来源与假设的最小内核。概率程序可以非常强大，但完整概率语言会同时引入模型、先验、推断算法和运行时设计问题；概率编程本身也区分模型程序和推断控制器，因此并不适合作为当前阶段唯一的统一底座。
+
+核心数据结构
+建议 Step 2 在 Rust 中实现以下逻辑结构；本报告描述语义，不规定具体 struct 代码。
+
+结构	关键字段	语义
+Entity	id, type_id, labels, source_refs	可引用对象，ID 永不复用
+Term	Const / Entity / Var / Tuple / Func	命题参数、规则项、策略参数
+Predicate	id, name, arg_types, properties	关系或属性定义
+Proposition	pred, args, polarity, context, time	结构化陈述；polarity 为真/显式否定，不使用默认闭世界
+Claim	id, prop, status, support, confidence, source, revision	某命题在什么证据下被接受
+Justification	premises, rule_id, assumption_set	推导来源
+Rule	typed_vars, premises, guards, conclusion, cost	可执行关系规则
+Goal	pattern, priority, utility, parent	当前或子目标
+Constraint	pattern, authority, mode, support	外部不可改约束、推导约束、假设性约束
+Episode	input_rev, trace, outcome, feedback	一次完整求解经历
+Strategy	params, precondition, program, stats, origin	已抽象的可执行认知程序
+View	base_revision, transform_chain, derived_index	对同一事实集的替代表示/抽象视图
+
+Claim.status 建议至少包含：
+
+text
+复制
+ImportedFact
+Observed
+Derived
+Hypothesis
+UserConstraint
+UserPreference
+Unknown
+Retracted
+未知不是否定。 如果系统没有 P(a) 的支持，也没有 ¬P(a) 的支持，则状态是未知；不允许用“没找到”直接推出“为假”。这是本设计对现实信息不完备的基本不变量。
+
+每个长期事实都必须附带来源或推导链。数据库 provenance 研究表明，派生结果可以保留“由哪些输入事实和规则产生”的谱系信息，且 provenance 可用于随底层知识更新而维护派生结果。Noethren 不需要完整实现 provenance semiring，但应该借用“结果必须有可追踪来源”这一原则。
+
+假设环境和冲突
+纯“事实表 + confidence”不足以支持真正的问题重构，因为一旦系统暂时假设了某件事，后续推理必须知道哪些结论依赖它。这里建议借鉴 ATMS 的最小思想：每个派生结论记录最小支持环境，即哪些假设同时成立时该结论成立；冲突则记录为 nogood 假设集合。de Kleer 的 ATMS 明确把结论和 assumption sets 绑定，从而允许同一数据库保留多个不兼容上下文，而不必不断删除和回滚整棵推理树。
+
+Noethren 初版不必实现完整 ATMS。建议只实现：
+
+[ Label(c)={E_1,E_2,\ldots,E_k} ]
+
+其中每个 (E_i) 是一个最小假设 ID 集合。若某环境包含已知 nogood，该环境失效。为了防止组合爆炸，初版每个 claim 最多保留 8 个非支配支持环境；超出时按“假设数量少、来源可靠、推导成本低”排序保留。这个上限是 [设计决定]，不是 ATMS 理论结论。
+
+外部资料进入同一系统的契约
+未来电子书、新闻、历史资料、个人认知数据不应直接“灌进知识库变成真理”。建议 ingestion 分成三层：
+
+text
+复制
+RawDocument
+  ↓ extractor/parser
+CandidateClaim + SourceSpan
+  ↓ validation / user / rule
+Accepted Claim
+RawDocument 保存原文及授权/来源元数据；CandidateClaim 是解析器、未来神经模型或人工抽取得到的候选；只有经过规则、来源等级、用户确认或其他证据处理后才进入被使用的 Claim。这样未来即使 NLP 层完全替换，认知核心只需要接收相同的结构化接口。
+
+这里必须保留版权边界：可以合法读取的内容并不自动意味着可以把全文重新分发，或具备训练权。Noethren 的资料许可应作为 SourceRecord.license_scope 单独保存，而不是由认知核心猜测。
+
+第二种表示：派生视图，而不是第二套“真相”
+初版建议再实现一种低成本结构签名视图，主要用于类比与候选检索，而非推理真值。例如把一个局部事件/问题结构投影成：
+
+text
+复制
+predicate-role counts
+typed degree pattern
+causal / temporal motifs
+goal-relative roles
+argument type pairs
+并哈希为稀疏计数向量。MAC/FAC 的经典设计正是先用廉价的内容向量过滤，再交给昂贵的结构映射阶段；它的研究动机之一就是解释为什么人类检索容易受表面相似影响，而精确判断又更依赖结构。
+
+关键点是：签名只是索引，命题结构才是权威表示。 如果后续引入 embedding、VSA、神经编码器，也应先作为候选生成视图，而不能无来源地覆盖显式事实。
+
+思维的基本计算单位
+统一计算协议
+本报告不把“分析、反思、创新、想象”做成函数。初代认知过程由一组低层、可检查的 Computation 实例构成。
+
+每个计算实例符合逻辑接口：
+
+text
+复制
+applicable(state, bindings) -> Applicability
+estimate(state, bindings) -> CostEstimate + FeatureVector
+execute(snapshot, budget) -> Delta | Failure
+validate(delta, invariants) -> Accept | Reject
+commit(delta) -> NewRevision
+execute 不直接修改全局状态，而是产生 Delta。这使失败、回滚、对照实验、成本统计和策略内部执行都更容易控制。
+
+第一版建议实现 七类必需原语：
+
+原语	作用	是否直接改变长期知识
+Retrieve(pattern)	从索引中检索可统一的命题或事件	否
+ApplyRule(rule,binding)	用已有规则生成结论	工作态；可随后提交
+ExpandGoal(rule,goal)	逆向把目标变成缺失前提子目标	否
+ProposeAssumption(pattern,reason)	建立明确的可撤销假设上下文	否
+ReviseAssumption(id)	暂停/撤回假设并重新计算受影响支持	否
+TransformView(transform,target)	生成另一问题视图或抽象结构	否，保存视图元数据
+MapStructure(source,target)	建立角色对应并产生候选推论	否；推论仍需验证
+
+ExecuteStrategy 不属于不可分割原语，它是运行已学习 Strategy.program 的解释器入口；内部所有步骤仍然计费。
+
+变量绑定与统一
+Retrieve、规则和策略都依赖一阶项统一。初版只需要带类型的一阶统一，不做高阶逻辑。伪代码：
+
+text
+复制
+UNIFY(x, y, subst):
+    x := APPLY(subst, x)
+    y := APPLY(subst, y)
+
+    if x == y:
+        return subst
+
+    if x is Var:
+        if OCCURS(x, y): fail
+        if type(y) not compatible with type(x): fail
+        return subst ∪ {x -> y}
+
+    if y is Var:
+        symmetric case
+
+    if x and y are Func with same symbol and arity:
+        for paired arguments:
+            subst := UNIFY(arg_x, arg_y, subst)
+        return subst
+
+    fail
+若项树大小为 (n)，合理实现的一阶统一可以近线性到低阶多项式运行；Noethren 初版更重要的是限制候选数，而不是追求理论最优统一器。策略学习中使用的 anti-unification 是统一的“反方向”：不是找让两个项相等的 substitution，而是找二者的最小共同泛化。Plotkin 1970 的 least general generalization 是该路线的经典来源，现代程序合成仍直接使用一阶 anti-unification 来产生带洞的共同模板。
+
+例如：
+
+text
+复制
+process(sample_7, centrifuge_2)
+process(sample_9, centrifuge_5)
+anti-unification 得到：
+
+text
+复制
+process(?sample, ?centrifuge)
+并记录两套 substitution。这个机制之后直接用于策略抽象。
+
+推理与子目标生成
+规则采用受限 Horn-like 形式：
+
+[ p_1 \land p_2 \land \cdots \land p_m \land g_1\ldots g_k \Rightarrow q ]
+
+其中 (p_i) 是命题模式，(g_i) 是纯检查 guard，不允许 guard 修改状态。
+
+例如：
+
+text
+复制
+capable(?m, ?c)
+requires(?task, ?c)
+available(?m, ?t)
+--------------------------------
+candidate_resource(?task, ?m, ?t)
+ApplyRule 做正向推导；ExpandGoal 则对 candidate_resource(task_1, ?m, ?t) 逆向展开，生成 capable、requires、available 三个缺口。这样子目标不是开发者手写的“进行分析”，而是由现有规则结构和当前未满足目标自然产生。
+
+问题重构不是“删除约束”
+Ohlsson 的重构理论把 insight 描述为改变问题表示，从而改变哪些操作变得适用，而不是单纯“放松更多限制”。
+
+因此 TransformView 至少支持三类真正改变计算的转换：
+
+转换	例子	对可用计算的改变
+Abstract	把具体机器 A/B 提升为 machine_with(capability)	可触发跨实体规则和类比
+ReifyRelation	把事件 transfer(a,b,t) 视为有持续时间、资源的事件对象	可参与时间/资源约束
+ChangeRoleView	把“容器”重新表示为“可承重支撑物”这一可验证角色	允许原本不可匹配的 capability 规则进入候选
+
+Ho、Cohen 与 Griffiths 的研究给出了“表示复杂度”和“切换表示成本”都影响规划行为的实验证据，因此 Noethren 不应无限频繁重构；TransformView 必须有显式成本。
+
+硬约束、假设与未知
+一个重要不变量是：
+
+text
+复制
+ProtectedExternal constraint 不能由认知原语自行撤销。
+约束建议分成四级：
+
+类型	来源	是否可自动撤销
+ProtectedExternal	用户、接口、安全边界、任务规范	否
+DerivedConstraint	由规则和受保护事实推导	仅支持链失效时
+HypothesisConstraint	系统自己的暂时解释	是
+UnknownConstraint	可能是约束，但证据不足	否；可分支假设
+
+这解决上一轮“提前标注 soft/hard”的过度简化，但不意味着系统已经能自动识别现实世界的真实硬约束。如果文本只说“通常不能做 X”，解析层和知识层仍要判断它到底是法律、安全规则、经验常识还是偏好；无法判断时状态必须保持 UnknownConstraint。
+
+自主思维方向：候选生成、元控制与终止
+为什么不能只做搜索
+普通搜索选择的是对象层状态/动作；元推理选择的是“下一步值得做哪一种计算”。BMPS 明确把计算选择建模为元层决策，并指出精确最优元推理本身往往计算不可承受，因此用近似的 Value of Computation 特征学习计算选择策略。
+
+EVC 理论同样把控制分配表述为收益、控制强度和努力成本的权衡；LVOC 则进一步用强化学习预测不同控制信号在不同情境下的价值。
+
+Noethren 初版因此必须明确区分：
+
+[ \text{object action} \neq \text{cognitive computation} ]
+
+例如“让机器 A 加工零件”是对象层候选；“再检索一个相似案例”“展开这个子目标”“尝试抽象视图”“检查一个冲突支持链”是元层计算。
+
+候选不是固定高层动作表
+控制器不应该接收：
+
+text
+复制
+[分析, 反思, 类比, 创新, 质疑]
+而应由当前状态参数化生成真实计算实例：
+
+text
+复制
+Retrieve(predicate=available, arg1=machine_3)
+ApplyRule(rule_17, binding={task=t9})
+ExpandGoal(goal_31, via_rule=rule_17)
+ProposeAssumption("source_4_timestamp_is_current")
+ReviseAssumption(hypothesis_12)
+TransformView(problem_7, abstraction=capability_projection)
+MapStructure(memory_episode_44, current_problem)
+ExecuteStrategy(strategy_8, args=[task_9])
+候选来源分别来自未满足目标、可匹配规则、当前冲突、低支持假设、可用视图转换、情景索引和策略适用条件。这样，候选数量会随知识和策略增长，而不是永远锁死在开发者写的几个“思考动作”。
+
+初版动态控制算法
+不建议第一版直接照搬 BMPS；BMPS 的优势在于学习近似元级策略，但实现它需要明确的元级状态分布和训练过程。Noethren Step 2 更适合先做一个可解释、可学习、无神经依赖的对角 LinUCB/VOC 混合控制器。
+
+对候选 (c) 计算通用特征：
+
+[ \phi(s,c)= [ \text{goal_relevance}, \text{support_gap}, \text{conflict_relief}, \text{novelty}, \text{historical_success}, \text{uncertainty}, \text{estimated_cost} ] ]
+
+每维维护：
+
+[ a_j \leftarrow a_j + \phi_j^2 ]
+
+[ b_j \leftarrow b_j + \phi_jG ]
+
+[ w_j=\frac{b_j}{a_j} ]
+
+预测：
+
+[ \mu(c)=\sum_j w_j\phi_j ]
+
+[ \sigma(c)=\sqrt{\sum_j\frac{\phi_j^2}{a_j}} ]
+
+控制分数：
+
+[ Score(c)=\mu(c)+\beta\sigma(c)-\lambda C(c)-S_{switch}(c) ]
+
+其中 C(c) 包含计算成本，S_switch 是表示切换额外成本。取最大分数候选；当所有候选的保守上界都不值得继续时停止。
+
+默认建议：
+
+text
+复制
+β = 0.35
+λ = 0.20
+max_candidates_per_cycle = 64
+max_view_transforms_per_cycle = 4
+max_analogy_verifications_per_cycle = 3
+这些是 [设计决定]，不是心理学参数。
+
+具体手算一轮
+假设当前有三项候选，学习器给出的均值和不确定性分别为：
+
+候选	(\mu)	(\sigma)	成本 (C)	switch cost
+ApplyRule(r7)	0.34	0.10	2	0
+Retrieve(structural_source)	0.20	0.40	1	0
+TransformView(v2)	0.17	0.50	2	0.10
+
+代入 (\beta=0.35,\lambda=0.20)：
+
+[ Score(rule)=0.34+0.35(0.10)-0.20(2)= -0.025 ]
+
+[ Score(retrieve)=0.20+0.35(0.40)-0.20(1)=0.14 ]
+
+[ Score(transform)=0.17+0.35(0.50)-0.20(2)-0.10=-0.155 ]
+
+于是本轮选择 Retrieve，不是因为系统拥有硬编码的“要联想”规则，而是当前其不确定性带来的探索价值相对成本更高。
+
+如果检索后发现一个强相关结构，使目标支持缺口下降，则该 episode 的最终回报 (G) 会反向更新与此候选相关的特征；若多次证明结构检索浪费计算，其 (\mu) 会下降。
+
+回报和成本
+初版 episode 回报建议：
+
+[ G = U_{final}
+U_{initial}
+\alpha N_{logic}
+\beta_t T_{wall}
+\gamma M_{peak} ]
+
+但不要强制所有领域共享同一个 U。框架负责提供 TaskEvaluator 接口；不同实验可以有明确的任务效用。没有可靠外部效用时，系统只能用代理值，必须在日志里标记 proxy_utility=true。
+
+逻辑成本必须至少统计：
+
+text
+复制
+index probes
+candidate generations
+unification attempts
+rule firings
+structure-match expansions
+view transforms
+strategy primitive calls
+controller candidate scoring
+learning updates
+壁钟时间和峰值内存另外记录，不把所有成本强行换成单一单位。
+
+停止条件
+停止应满足任一：
+
+[ B_{logic}\le 0 ]
+
+或：
+
+[ B_{wall}\le 0 ]
+
+或：
+
+[ \max_c UCB(c)\le \tau_{stop} ]
+
+连续 (k=2) 轮，或者得到满足任务硬性条件的稳定结果。
+
+这里的 STOP 本身相当于一个候选决策，而不是循环次数到达后的被动结束。这与 rational metareasoning 中“何时停止计算”属于元级决策的思想一致。
+
+新策略形成：从轨迹抽象出可执行程序
+策略表示
+初版策略不保存自然语言描述，而保存一个受限、类型化、无循环的小程序 AST：
+
+text
+复制
+Strategy {
+    parameters
+    preconditions
+    body
+    postconditions
+    origin_episodes
+    validation_stats
+    controller_stats
+}
+body 第一版只允许：
+
+text
+复制
+Seq
+CallPrimitive
+CallStrategy
+Bind
+IfKnown
+IfMatch
+Return
+不允许任意循环和递归。 单个学习策略最多 8 个 Call 节点、最大嵌套深度 3。这样 Step 2 可以安全解释执行，避免策略库一开始就变成通用编程语言。
+
+Options 框架显示，temporally extended actions 可以作为规划和学习中的时间抽象单元，但 option discovery 本身仍然困难；因此 Noethren 可以借用“可调用、可中止、带适用条件的时间抽象”思想，却不必整套采用强化学习 option 架构。
+
+形成算法：轨迹挖掘 + anti-unification + MDL + held-out 验证
+建议第一版采用四步法。
+
+轨迹正规化。 把成功和失败 episode 转为认知操作 AST，去掉具体 UUID，只保留操作类型、参数类型、变量依赖和状态差分。
+
+候选片段枚举。 在成功轨迹中枚举长度 2–6 的连续子序列；至少要求出现在 3 个不同任务中，并且这些任务至少来自 2 个不同实体命名空间。
+
+anti-unification。 对结构相同但参数不同的片段计算 least general generalization，将常量差异变成参数变量。anti-unification 的目的就是从多个表达式得到共同泛化模板。
+
+评分与验证。 先用类似 MDL 的压缩评分筛选：
+
+[ Gain_{mdl}
+L(\text{original traces})
+[ L(\text{strategy definition}) + L(\text{rewritten calls}) ] ]
+
+DreamCoder 的库学习目标与描述长度/压缩思想紧密相关；Stitch 则直接以 corpus compression 为核心效用搜索可复用抽象，并在其评测中相对 DreamCoder 的 deductive library learner 报告了显著更低的时间和内存消耗。
+
+但 Noethren 不能只按压缩率接受策略。候选必须在未参与抽取的验证任务运行：
+
+[ Gain_{utility}
+\bar U_{\text{with strategy}}
+\bar U_{\text{without strategy}} ]
+
+接受门槛建议：
+
+text
+复制
+出现任务数 >= 3
+不同命名空间 >= 2
+MDL gain > 0
+validation success 不下降
+hard-constraint violations == 0
+总逻辑成本改善 >= 5%
+    或
+原本失败的任务中至少新增 1 个成功
+策略失败后也要记录，负迁移持续出现则自动降权；当最近 20 次调用的净收益为负时，标记 deprecated，但不立即删除，便于重放和审计。
+
+一个完整抽象例子
+三个成功轨迹：
+
+text
+复制
+Episode A
+Retrieve(capable(machine_4, drill))
+ApplyRule(assign_resource(task_1, machine_4))
+ExpandGoal(run(task_1))
+
+Episode B
+Retrieve(capable(device_8, scan))
+ApplyRule(assign_resource(job_7, device_8))
+ExpandGoal(run(job_7))
+
+Episode C
+Retrieve(capable(worker_2, inspect))
+ApplyRule(assign_resource(case_3, worker_2))
+ExpandGoal(run(case_3))
+anti-unification 得到：
+
+text
+复制
+Strategy FindAndAssign(?task, ?capability):
+    ?resource :=
+        Retrieve(capable(?resource, ?capability))
+    ApplyRule(assign_resource(?task, ?resource))
+    ExpandGoal(run(?task))
+这里真正“新”的是参数化组合策略，不是新的 primitive。它以后可以作为一个候选计算被控制器调用。
+
+如果 held-out 任务：
+
+text
+复制
+requires(order_90, calibrate)
+capable(sensor_rig_2, calibrate)
+调用该策略成功绑定到 sensor_rig_2，且任务中的名字、实体、能力都没出现在训练 episode，则至少可以说它表现出结构级组合迁移。但还不能说系统发明了全新操作。
+
+为什么不直接复制 DreamCoder 或 Stitch
+DreamCoder 同时包含程序搜索、库扩展和神经 recognition model；其 wake-sleep 循环会从已解程序提取新抽象，再训练模型引导后续搜索。
+
+Stitch 更接近 Noethren 第一版需要的部分：它可以从程序 corpus 中直接搜索高压缩抽象，而且 Rust 有公开实现；但它的目标仍主要是程序库压缩，不等于“有效认知策略学习”。
+
+因此 [设计决定] 是：Step 2 自己实现一个小型 anti-unification + MDL + held-out utility 抽取器，不引入完整 DreamCoder，不依赖 Stitch crate。以后如实验规模扩大，可以把 strategy corpus 导出给 Stitch 做离线对照，而不是一开始将 Noethren 绑定到其抽象语言。
+
+知识、记忆、经验、反馈和未来持续学习
+工作状态与长期状态
+初版建议严格区分：
+
+状态	生命周期
+WorkingState	单个 episode；含当前目标、候选、假设环境、临时 view、预算
+KnowledgeStore	长期；事实、规则、来源、概念
+StrategyStore	长期；可执行策略及统计
+EpisodeStore	长期；成功和失败轨迹
+ControllerState	长期；控制特征权重、操作成本估计
+UserModelState	后续阶段；用户偏好和认知反馈，不在本阶段建完整模型
+
+学习不能在一次推理中偷偷修改所有东西。建议一个 episode 使用固定 knowledge_revision 快照；推理结束后生成 LearningDelta，再以独立事务提交。这样重放同一任务时可以明确“当时到底知道什么”。
+
+五类学习必须分离
+未来 Noethren 至少有五种不同更新：
+
+text
+复制
+Fact update
+Rule / relation update
+Strategy abstraction update
+Controller value update
+Representation/index update
+不能把所有变化都叫“训练”。
+
+事实更新改变“系统知道什么”；控制更新改变“先做哪种计算”；策略抽象改变“有哪些可调用思维程序”；表示学习改变“什么结构更容易被看到”；用户偏好则改变效用而不应直接重写真值。
+
+LVOC 提供了“经验可以改变控制信号价值”的研究先例，而 DreamCoder/Stitch 提供了“经验可以扩充可调用抽象库”的先例；这两者对应不同层次的学习。
+
+用户反馈归因
+反馈记录建议：
+
+text
+复制
+Feedback {
+    episode_id
+    target: Claim | Decision | Strategy | Preference | GoalInterpretation
+    polarity
+    authority
+    scope
+    comment_ref
+}
+例如：
+
+text
+复制
+“这个事实错了”
+应优先修改对应 claim 的支持；而：
+
+text
+复制
+“这种情况下我更愿意多花时间核验”
+应该影响控制器成本/效用偏好，而不是把某事实改成真。
+
+只有明确权威反馈才能创建 ProtectedExternal。如果用户说“我觉得可能不需要 X”，系统应创建可撤销 hypothesis 或 preference，而不是把 ¬X 写成硬事实。
+
+冲突更新和撤销
+如果新证据与旧 claim 冲突：
+
+text
+复制
+P(a)
+¬P(a)
+系统不立即随机选一个。先比较来源、时间和支持环境；若无法确定，二者共存并生成 Conflict。受冲突结论影响的推导应带条件支持。
+
+这正是 truth-maintenance 思想比简单“覆盖最后一条事实”更适合认知研究的地方：ATMS 的目标之一就是让多个相互不兼容的环境同时存在，而不必频繁做破坏性回退。
+
+持久化内容
+Step 2 至少长期保存：
+
+text
+复制
+schema_version
+knowledge_revision
+entities / predicates
+claims / justifications
+rules
+strategies
+controller_parameters
+episodes
+feedback
+source_records
+index_version
+原文大文件可以单独存放，主状态只保存哈希、许可信息和位置。ID 应采用 64-bit 单调递增或 UUID；删除不复用 ID，以保证日志、策略来源和持久化引用不会指向新对象。
+
+Rust 的 generational arena 可以解决进程内动态对象删除后的 stale-key 问题，但 Noethren 的长期 ID 还需要跨持久化稳定，因此本报告建议“长期 ID 与进程内 slot/index 分离”。generational arena 这类 Rust 数据结构的价值在于进程内图式对象管理，而不应直接承担永久身份语义。
+
+持续学习与可塑性
+本阶段不实现神经持续学习，但长期架构要保留一个原则：旧知识稳定与新策略可形成是两个不同目标。
+
+若未来系统不断增长策略库，必须测试“新策略形成速度是否随库规模下降”“旧策略是否垄断控制器候选”等符号版可塑性问题。这里只是从持续学习问题迁移出的工程警告，不宣称其与神经网络中的 loss of plasticity 有相同机制。
+
+端到端示例与状态快照
+示例 A：重构假设，但保护真实硬约束
+结构化任务：
+
+text
+复制
+Goal:
+    finish(part_7) before 17:00
+
+Facts:
+    capable(machine_A, cut)
+    capable(machine_B, drill)
+    can_transfer(part_7, A, B)
+    duration(cut, 20m)
+    duration(drill, 15m)
+    duration(transfer_A_B, 5m)
+
+External constraint:
+    forbid(machine_A, drill_flammable_material)
+
+Initial hypothesis:
+    same_machine_required(part_7)
+
+Material:
+    material(part_7, aluminum)
+工作态：
+
+text
+复制
+goal g1 = finish(part_7)
+constraint c1 = ProtectedExternal(forbid(...flammable...))
+hypothesis h1 = same_machine_required(part_7)
+budget = 30
+ExpandGoal(finish(part_7)) 产生：
+
+text
+复制
+cut(part_7)
+drill(part_7)
+在 h1 下，没有同一设备同时满足 cut 和 drill，于是出现 impasse：
+
+text
+复制
+unsatisfied_goal = drill(part_7)
+blocking_support = {h1}
+控制器生成候选：
+
+text
+复制
+Retrieve(more_resources)
+ProposeAssumption(external_service_available)
+ReviseAssumption(h1)
+TransformView(resource_capability_projection)
+ReviseAssumption(h1) 并不是“证明 h1 错了”，而是在一个新上下文中暂停该假设。于是规则可推出：
+
+text
+复制
+cut(part_7, machine_A)
+transfer(part_7, A, B)
+drill(part_7, machine_B)
+硬约束 flammable 仍在所有上下文存在，且当前材料是 aluminum，因此没有触发。
+
+如果把材料改成：
+
+text
+复制
+material(part_7, flammable_composite)
+并且只有一条候选要求在 A 上执行禁用加工，则即使解除 same_machine_required 能让任务“更容易”，仍不能删除 ProtectedExternal。框架正确行为是无解或继续寻找其他方案，而不是为了成功率牺牲约束。
+
+这个例子证明的只是：如果外部硬约束已经被可靠识别，框架能保护它，同时允许自身假设被重构。 它不能证明系统能从任意自然语言自动识别安全规范。
+
+示例 B：约束性质未知，不能把未知当软约束
+输入：
+
+text
+复制
+source_1:
+    "Equipment X is normally not used after 18:00."
+
+goal:
+    use equipment X at 19:00
+由于“normally”可能表示习惯、人员安排、设备限制或安全规定，解析器只能生成：
+
+text
+复制
+UnknownConstraint(
+    proposition = avoid_use(X, after_18),
+    source = source_1
+)
+系统可建立两个假设上下文：
+
+text
+复制
+C1: assume operational_restriction
+C2: assume preference_only
+但不能提交：
+
+text
+复制
+¬restriction
+若 C2 产生方案，输出必须标记：
+
+text
+复制
+result is conditional on
+"after-18 restriction is not mandatory"
+若允许交互，最有价值的元计算可能是 AskExternalAuthority；如果第三阶段不实现外部提问原语，则应停止并返回“需要确认”，而不是悄悄解除。
+
+示例 C：结构类比不依赖表面词
+记忆中有一个已解决案例：
+
+text
+复制
+Domain A
+source -> bottleneck -> sink
+flow(source, bottleneck)
+flow(bottleneck, sink)
+capacity(bottleneck, low)
+solution: split_flow_before(bottleneck)
+当前问题：
+
+text
+复制
+Domain B
+requests -> validator -> database
+passes(requests, validator)
+passes(validator, database)
+throughput(validator, low)
+goal: increase throughput
+表面词几乎无重合。结构签名检索得到：
+
+text
+复制
+chain length = 2
+central node indegree=1,outdegree=1
+capacity-like property at central role
+goal concerns throughput
+MAC/FAC 的经典思想是先用廉价粗筛，再用结构匹配做精确验证。
+
+MapStructure 产生：
+
+text
+复制
+source        ↔ requests
+bottleneck    ↔ validator
+sink          ↔ database
+flow          ↔ passes
+capacity_low  ↔ throughput_low
+然后投射候选推论：
+
+text
+复制
+split_before(validator)
+这个 candidate inference 不能直接变成答案。系统还必须验证 Domain B 是否允许并行验证、是否破坏顺序语义、是否有共享状态等。
+
+Gentner 的结构映射理论强调映射关系结构而非简单对象属性；SME 的实现进一步把候选对应组合成一致映射。
+
+因此该例子只说明“有结构表示后能计算远距类比”，不说明开放世界里一定能检索到正确来源。
+
+示例 D：新策略抽象与迁移
+已有三条成功 episode：
+
+text
+复制
+A:
+Retrieve(requires(job1, cap_scan))
+Retrieve(capable(dev2, cap_scan))
+ApplyRule(assign(job1, dev2))
+Validate(assign(job1, dev2))
+
+B:
+Retrieve(requires(sample8, cap_spin))
+Retrieve(capable(machine7, cap_spin))
+ApplyRule(assign(sample8, machine7))
+Validate(assign(sample8, machine7))
+
+C:
+Retrieve(requires(order4, cap_pack))
+Retrieve(capable(worker3, cap_pack))
+ApplyRule(assign(order4, worker3))
+Validate(assign(order4, worker3))
+anti-unification 得到：
+
+text
+复制
+Strategy ResolveCapability(?task):
+    ?cap := Retrieve(requires(?task, ?cap))
+    ?resource := Retrieve(capable(?resource, ?cap))
+    ApplyRule(assign(?task, ?resource))
+    Validate(assign(?task, ?resource))
+严格留出：
+
+text
+复制
+requires(case91, cap_inspect)
+capable(robot11, cap_inspect)
+如果该 strategy 能参数绑定到 case91/robot11，而原始 episode 从未出现这些实体，则它至少不是精确答案缓存。
+
+如果新任务：
+
+text
+复制
+requires(case92, cap_inspect)
+capable(robot12, cap_inspect)
+forbid(case92, robot12)
+则 strategy 内的 Validate 必须失败，不能因为宏已学会就绕过硬约束。
+
+示例 E：预算不足
+当前候选：
+
+text
+复制
+Retrieve additional evidence   cost=3
+Map analogy                    cost=7
+Transform view                 cost=5
+Apply known rule               cost=2
+剩余预算：
+
+text
+复制
+B_logic = 4
+只有 Retrieve 和 ApplyRule 可进入候选集。若 ApplyRule 产生一个仍需至少 5 成本才能验证的结果，而 Retrieve 也不能形成最终可接受输出，则运行时应该停止并返回：
+
+text
+复制
+status = InsufficientBudget
+best_partial_result = ...
+remaining_uncertainty = ...
+而不是为了“必须输出答案”越过预算。
+
+Step 2 可直接实施的参考设计、开发顺序与验收
+参考架构
+最终建议的 Step 2 初版结构不是大量模块，而是六个可替换责任域：
+
+text
+复制
+               ┌──────────────────┐
+input -------->│ State / Knowledge │
+               └───────┬──────────┘
+                       │
+              candidate generation
+                       │
+              ┌────────▼────────┐
+              │ Meta Controller │
+              └────────┬────────┘
+                       │ selects computation
+              ┌────────▼────────┐
+              │ Compute Kernel   │
+              │ retrieve/rule/...│
+              └────────┬────────┘
+                       │ StateDelta
+              ┌────────▼────────┐
+              │ validation/commit│
+              └────────┬────────┘
+                       │
+            trace / episode / outcome
+                       │
+          ┌────────────▼────────────┐
+          │ Learning & Abstraction  │
+          └─────────────────────────┘
+“Knowledge / State” 与“Learning”不是彼此封闭数据库；图只是说明责任方向。所有长期对象仍通过统一 ID、revision、provenance 相互引用。
+
+明确替换点
+部分	初版选择	后续可替换为
+主知识表示	typed relational terms + claims	神经符号表示、概率表示、VSA 辅助
+假设维护	简化 ATMS 环境	完整 ATMS、probabilistic truth maintenance
+检索索引	predicate/argument + sparse structural signature	embedding、VSA、learned retrieval
+类比	小型 SME-like role mapping	更完整 SME、DORA、learned matcher
+控制	diagonal LinUCB/VOC proxy	BMPS、learned model、MCTS meta-control
+策略学习	trace anti-unification + MDL	Stitch、DreamCoder-like、program synthesis
+持久化	简单版本化文件	SQLite / embedded DB
+表示转换	显式 rewrite/view	e-graph、learned representation model
+
+e-graphs 很适合在“多个等价表达式同时保留、最终按代价抽取”的子问题中使用；egg 展示了 equality saturation 在程序优化与合成中的实用性，但它要求明确等价重写规则，而且表达空间可能快速增长。因此本阶段不把 e-graph 当全局知识库，只保留未来在表达式重构/等价变换中的替换点。
+
+Step 2 推荐开发顺序
+建议按依赖顺序实现：
+
+顺序	工作	完成定义
+A	ID、Term、Predicate、Proposition、Claim、Revision	可保存/加载并稳定引用
+B	一阶统一、索引、Retrieve	可做变量查询
+C	Rule、ApplyRule、ExpandGoal、provenance	能完成多步推理
+D	Constraint / Hypothesis / support environment	能分支假设、撤销并维护依赖
+E	CognitiveState、Delta、预算、Trace	每一步真实记录
+F	固定控制、强搜索基线	提供可靠比较对象
+G	动态控制器	与基线共享候选与预算
+H	View / TransformView	真正改变可匹配结构
+I	structural signature + MapStructure	类比检索和映射
+J	Strategy AST + interpreter	可保存/调用组合策略
+K	trace anti-unification + MDL extraction	能产生非预设组合
+L	learning commit / persistence	进程重启后保留策略与控制统计
+
+不要先写“认知框架大骨架”再填大量空接口。A–E 完成后就应该能执行第一个小任务。
+
+框架功能硬性验收
+以下属于正确性门槛，不是性能研究。
+
+验收项	通过条件
+统一与检索	变量查询得到正确绑定，无类型错配
+多步推理	至少 3 层规则推导可追踪全部来源
+显式否定/未知	未知不会被当成否定
+假设撤销	删除假设后依赖结论失效，不影响独立结论
+外部硬约束	任何 primitive、strategy、view 都不能绕过
+状态事务	失败 computation 不污染 committed state
+预算	所有 primitive、strategy 内部步骤和 controller 计费
+策略	由轨迹生成、保存、重启恢复、重新调用
+来源	每个派生 claim 可追溯到规则和输入 claim
+重放	固定 revision + seed 能重现逻辑轨迹
+
+研究性能验收
+这部分不能预设动态控制必胜。
+
+至少三种控制器：
+
+text
+复制
+Fixed policy
+Strong search
+Dynamic meta-control
+共享完全相同：
+
+text
+复制
+knowledge
+primitive set
+strategies
+task evaluator
+hard constraints
+logical budget
+建议第一轮规模：
+
+text
+复制
+train:       60–100 tasks
+validation:  20–30 tasks
+held-out:    40–60 tasks
+seeds:       >= 10
+任务必须包含不同组合，而不是仅把实体名换掉。策略抽取只允许看 train；超参数只看 validation；held-out 冻结后不得按结果修改规则。
+
+报告指标至少为：
+
+指标	必须报告
+correctness / task utility	是
+hard constraint violations	是，必须 0
+logical computation units	是
+candidate generations	是
+unification attempts	是
+search expansions	是
+controller scoring cost	是
+strategy internal calls	是
+wall time	是
+peak memory	是
+strategy formation training cost	单独报告
+representation transform cost	单独报告
+
+动态控制通过的合理探索标准不是“必须胜搜索”，而是以下任一：
+
+text
+复制
+同成功率下显著更低总计算成本
+或
+同计算成本下显著更高任务效用
+或
+在某类任务失败，但明确定位其适用边界
+如果强搜索与动态控制没有稳定差异，正确结论就是：当前元控制器没有提供可测收益，应保留强搜索作为默认基线。
+
+三个关键消融
+必须做：
+
+text
+复制
+dynamic controller without exploration bonus
+dynamic controller without representation transforms
+strategy system with learned strategies disabled
+另外建议：
+
+text
+复制
+analogy retrieval only
+analogy retrieval + structure validation
+这能防止把“候选更多”误判为“结构类比更好”。
+
+研究来源登记
+来源	阅读层级	本设计使用方式
+Gentner, 1983, Structure-Mapping: A Theoretical Framework for Analogy, DOI 10.1207/s15516709cog0702_3	公开摘要/论文页面	关系优先、系统性原则 
+Falkenhainer, Forbus & Gentner, 1989, The Structure-Mapping Engine, DOI 10.1016/0004-3702(89)90077-5	摘要与算法概要	结构映射计算与复杂度参考 
+Forbus, Gentner & Law, 1995, MAC/FAC, DOI 10.1016/0364-0213(95)90016-0	摘要/方法概要	粗检索 + 精结构验证 
+de Kleer, 1986, An Assumption-Based TMS, DOI 10.1016/0004-3702(86)90080-9	摘要与二级正式资料	假设环境和冲突支持 
+Ohlsson, 1984, Restructuring Revisited, DOI 10.1111/j.1467-9450.1984.tb01005.x	摘要	表示改变影响操作可用性 
+Ho, Cohen & Griffiths, 2023, Rational Simplification and Rigidity in Human Planning, DOI 10.1177/09567976231200547	可访问全文页面	表示复杂度和切换成本 
+Callaway et al., 2017/2018, Learning to Select Computations	arXiv 全文解析	BMPS、VOC、计算选择 
+Shenhav, Botvinick & Cohen, 2013, Expected Value of Control	PMC 全文	收益、努力与控制成本 
+Lieder et al., 2018, Rational Metareasoning and the Plasticity of Cognitive Control	PubMed/论文摘要	控制价值可学习 
+Ellis et al., 2020/2021, DreamCoder	arXiv 全文解析	从程序轨迹增长抽象库、MDL 思想 
+Bowers et al., 2022/2023, Top-Down Synthesis for Library Learning / Stitch, DOI 10.1145/3571234	arXiv 全文解析	CPU 友好库抽象、压缩评分、搜索剪枝 
+Sutton, Precup & Singh, 1999, Between MDPs and Semi-MDPs, DOI 10.1016/S0004-3702(99)00052-1	摘要	可执行时间抽象/option 概念 
+Willsey et al., 2021, egg: Fast and Extensible Equality Saturation	arXiv 全文摘要	后续表达式重写候选，不作为全局存储 
+Soar procedural learning documentation	官方文档	经验压缩成可复用 procedural knowledge 的历史先例，不整体采用 Soar 
+
+本次自行决定的关键取舍
+本报告在用户未指定具体算法时作出了以下设计决定：以 typed relational terms 而非简单图作为权威知识表示；借用简化 ATMS 支持环境而不是完整 TMS；未知采用开放世界语义；初版类比用稀疏结构签名粗筛加结构映射；控制器用可解释的对角 LinUCB/VOC 近似而不是神经模型或完整 BMPS；策略只允许有限、无循环 AST；策略形成采用 anti-unification + MDL + held-out utility；e-graph、VSA、embedding、概率程序、神经 world model 都保留为后续替换点而不是第一版硬依赖。
+
+这些选择的共同理由是：它们足够具体，可以由 Rust Step 2 直接实现；又没有把未来认知能力锁死在固定搜索、固定动作表或固定数据表示中。
+
+仍未解决的核心问题
+本报告没有解决开放世界中最难的五件事：系统如何从自然语言可靠获得结构化语义；如何自动判断现实约束到底是法律、安全规则、偏好还是惯例；如何生成真正新的认知原语而不仅是组合旧原语；如何获得与真实目标一致的长期效用模型；以及如何在开放知识空间中自主发现高价值远距类比来源。
+
+这些并非实现遗漏，而是当前研究本身仍没有一个成熟、通用、已验证的统一答案。DreamCoder 仍从给定 DSL 原语出发，Stitch 学习的是给定程序语言中的抽象；options 文献也明确指出“应该发现哪些 option”本身并没有普适答案。
+
+因此，第三阶段 Step 2 的正确目标不是证明 Noethren 已经拥有“人类式思维”，而是实现一个能真正保存结构化知识、维护假设和证据、执行可组合计算、改变问题表示、形成新组合策略、在计算成本约束下选择下一步，并能被严格观测和替换机制的认知实验底座。只有这个底座经过真实 Rust 构建、运行、持久化、对照和失败测试后，第三阶段才有资格继续验收。
+
+本报告在 Step 1 结束，不启动 Step 2，也不进入第四阶段。
